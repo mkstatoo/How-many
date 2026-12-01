@@ -124,8 +124,9 @@ td.ltr{direction:ltr;text-align:right}
     <div class="box glass"><h2>فایل فعلی</h2><div id="curData" class="m">در حال خواندن…</div></div>
     <div class="box glass">
       <h2>بارگذاری فایل فروش جدید</h2>
-      <p class="m">فایل xlsx آگهی‌های فروش را انتخاب کنید. قبل از جایگزینی، گزارش ردیف‌های قابل استفاده و کنار گذاشته‌شده نشان داده می‌شود. نسخه‌ی قبلی به‌عنوان پشتیبان نگه داشته می‌شود (۵ نسخه‌ی آخر).</p>
-      <div class="bar" style="margin-top:12px"><label class="btn">انتخاب فایل xlsx<input type="file" id="up" accept=".xlsx" hidden></label><button class="btn primary" id="doUp" disabled>جایگزین کردن فایل فعلی</button></div>
+      <p class="m">فایل xlsx آگهی‌های فروش را انتخاب کنید. به‌طور پیش‌فرض فقط آگهی‌های جدید به داده‌ی فعلی اضافه می‌شود: آگهی‌ای که توکن لینکش (بخش آخر URL) در داده‌ی فعلی یا در خود فایل قبلاً آمده اضافه نمی‌شود و ردیف‌های فعلی دست نمی‌خورد. قبل از ثبت، پیش‌نمایش (تعداد جدید، تکراری و قابل استفاده) نشان داده می‌شود و قبل از هر تغییر نسخه‌ی پشتیبان گرفته می‌شود (۵ نسخه‌ی آخر). قیمت و مشخصات آگهی‌های تکراری به‌روز نمی‌شود؛ برای تازه‌سازی کامل «جایگزینی کامل» را بزنید.</p>
+      <div class="m" style="margin-top:12px"><label style="margin-inline-end:16px"><input type="radio" name="sMode" value="merge" checked> افزودن موارد جدید (تکراری‌ها اضافه نمی‌شوند)</label><label><input type="radio" name="sMode" value="replace"> جایگزینی کامل داده</label></div>
+      <div class="bar" style="margin-top:12px"><label class="btn">انتخاب فایل xlsx<input type="file" id="up" accept=".xlsx" hidden></label><button class="btn primary" id="doUp" disabled>افزودن موارد جدید به داده</button></div>
       <div id="upReport"></div>
     </div>
   </section>
@@ -279,24 +280,45 @@ async function loadDataTab(){
   box.replaceChildren(h("p",{class:"m"},"آخرین به‌روزرسانی: "+dt(j.mtime)+" — حجم: "+fa(j.size/1024,0)+" کیلوبایت — "+fa(j.backups.length)+" نسخه‌ی پشتیبان"));
   try{ const rep=await currentReport(); curOk=rep.stats.ok; box.append(report(rep)); }catch(e){ box.append(h("div",{class:"msg bad"},e.message)); }
 }
+const sMode = () => (document.querySelector('input[name="sMode"]:checked')||{}).value || "merge";
+const upLabel = m => m==="merge" ? "افزودن موارد جدید به داده" : "جایگزین کردن فایل فعلی";
+async function salePreview(){
+  const out=$("upReport"); out.replaceChildren(); $("doUp").disabled=true; const cur=pending; if(!cur) return;
+  const mode=sMode(); $("doUp").textContent=upLabel(mode);
+  out.append(h("p",{class:"m",style:"margin-top:12px"},"در حال بررسی تکراری‌ها…"));
+  const {r,j}=await api("/api/admin/data?dry=1&mode="+mode,{method:"POST",headers:{"Content-Type":"application/octet-stream"},body:cur.buf}).catch(()=>({r:{ok:false},j:null}));
+  if(pending!==cur) return;                                   // فایل یا حالت در این فاصله عوض شده
+  out.replaceChildren();
+  if(!r.ok){ out.append(h("div",{class:"msg bad"},(j&&j.error)||"بررسی فایل انجام نشد.")); return; }
+  const rep=j.report;
+  out.append(h("p",{class:"m",style:"margin-top:12px"},"پیش‌نمایش فایل «"+cur.f.name+"»؛ هنوز چیزی ثبت نشده است."));
+  if(mode==="merge") out.append(mergeReport(rep));
+  out.append(h("p",{class:"m",style:"margin-top:10px"},"پاک‌سازی فایل جدید به‌تنهایی:"), report({stats:rep.fileStats,years:{},missing:[]}));
+  if(mode==="merge" && rep.added===0){ out.append(h("div",{class:"msg"},"همه‌ی ردیف‌های این فایل قبلاً در داده هست؛ چیزی اضافه نمی‌شود.")); return; }
+  if(!rep.usableAfter){ out.append(h("div",{class:"msg bad"},"هیچ ردیف قابل استفاده‌ای نیست.")); return; }
+  if(mode==="merge") out.append(h("div",{class:"msg good"},fa(rep.added)+" ردیف جدید اضافه می‌شود ("+fa(rep.addedUsable)+" مورد قابل استفاده)."));
+  else{
+    out.append(h("div",{class:"msg"},"حالت جایگزینی: داده‌ی فعلی ("+fa(rep.usableBefore)+" ردیف قابل استفاده) کاملاً با این فایل ("+fa(rep.usableAfter)+") عوض می‌شود. نسخه‌ی قبل در پشتیبان می‌ماند."));
+    if(rep.usableBefore && rep.usableAfter<rep.usableBefore*0.5) out.append(h("div",{class:"msg"},"تعداد ردیف‌های قابل استفاده بیش از نصف کم می‌شود. مطمئن شوید فایل درست است."));
+  }
+  $("doUp").disabled=false;
+}
 $("up").onchange=async e=>{
-  const f=e.target.files[0]; pending=null; $("doUp").disabled=true; const out=$("upReport"); out.replaceChildren();
+  const f=e.target.files[0]; pending=null; $("doUp").disabled=true; $("upReport").replaceChildren();
   if(!f) return;
-  try{
-    const buf=await f.arrayBuffer(), a=analyseRows(await ListingsCore.readRows(buf,f.name,XLSX));
-    out.append(h("p",{class:"m",style:"margin-top:12px"},"گزارش فایل «"+f.name+"»"),report(a));
-    if(a.missing.length) return;
-    if(a.stats.ok===0){ out.append(h("div",{class:"msg bad"},"هیچ ردیف قابل استفاده‌ای در این فایل نیست. جایگزین نمی‌شود.")); return; }
-    if(curOk && a.stats.ok<curOk*0.5) out.append(h("div",{class:"msg"},"تعداد ردیف‌های قابل استفاده از "+fa(curOk)+" به "+fa(a.stats.ok)+" کم می‌شود. مطمئن شوید فایل درست است."));
-    pending={f,buf}; $("doUp").disabled=false;
-  }catch(err){ out.append(h("div",{class:"msg bad"},"این فایل خوانده نشد: "+err.message)); }
+  try{ const buf=await f.arrayBuffer(); pending={f,buf}; await salePreview(); }
+  catch(err){ pending=null; $("upReport").append(h("div",{class:"msg bad"},"این فایل خوانده نشد: "+err.message)); }
 };
+document.querySelectorAll('input[name="sMode"]').forEach(x=>x.addEventListener("change",salePreview));
 $("doUp").onclick=async()=>{
-  if(!pending) return; $("doUp").disabled=true;
-  const {r,j}=await api("/api/admin/data",{method:"POST",headers:{"Content-Type":"application/octet-stream"},body:pending.buf});
-  const out=$("upReport");
-  if(r.ok){ out.append(h("div",{class:"msg good"},"فایل جدید جایگزین شد. کاربران از همین لحظه نسخه‌ی جدید را می‌گیرند.")); pending=null; $("up").value=""; loadDataTab(); }
-  else { out.append(h("div",{class:"msg bad"},(j&&j.error)||"جایگزینی انجام نشد.")); $("doUp").disabled=false; }
+  if(!pending) return; const mode=sMode(); $("doUp").disabled=true; $("doUp").textContent="در حال ثبت…";
+  const {r,j}=await api("/api/admin/data?mode="+mode,{method:"POST",headers:{"Content-Type":"application/octet-stream"},body:pending.buf}).catch(()=>({r:{ok:false},j:null}));
+  const out=$("upReport"); out.replaceChildren(); $("doUp").textContent=upLabel(mode);
+  if(r.ok){
+    out.append(h("div",{class:"msg good"}, j.nothingNew ? "چیز جدیدی نبود؛ داده بدون تغییر ماند." : (mode==="merge" ? fa(j.report.added)+" ردیف جدید به داده اضافه شد." : "فایل جدید جایگزین شد.")+" کاربران از همین لحظه نسخه‌ی جدید را می‌گیرند."));
+    if(j.report && mode==="merge") out.append(mergeReport(j.report));
+    pending=null; $("up").value=""; loadDataTab();
+  } else { out.append(h("div",{class:"msg bad"},(j&&j.error)||"ثبت انجام نشد.")); $("doUp").disabled=false; }
 };
 
 /* ----- داده اجاره (جدا از فروش) ----- */
