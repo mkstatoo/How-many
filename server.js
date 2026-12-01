@@ -124,9 +124,12 @@ function loadConfig(){
   return {bounds:BOUNDS, maxPriceMismatch:0.03};
 }
 function makePublic(buf){
-  const XLSX = require("./vendor/xlsx.full.min.js"), Core = require("./listings-core.js");
+  const XLSX = require("./vendor/xlsx.full.min.js");
   const wb = XLSX.read(buf,{type:"buffer"});
-  const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:null,raw:true});
+  return publicFromRows(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:null,raw:true}));
+}
+function publicFromRows(rows){
+  const Core = require("./listings-core.js");
   const {list,stats} = Core.buildListings(rows, loadConfig());
   // v2: برای آپارتمان‌ها (t:1) ویژگی‌های مدل قیمت‌گذاری هم می‌آید. عنوان و لینک همچنان هرگز نمی‌آید.
   return {v:2, built:new Date().toISOString(), stats,
@@ -158,7 +161,7 @@ const { Worker } = require("worker_threads");
 const DEFAULT_RENT_RATE = 0.03;                               // سهم ماهانه‌ی ودیعه: ۳٪ = هر ۱ میلیارد ودیعه ≈ ۳۰ میلیون اجاره
 let rentSettings = readJson(RENT_SETTINGS_FILE, {rate:DEFAULT_RENT_RATE});
 if(!(rentSettings.rate>=0.005 && rentSettings.rate<=0.1)) rentSettings = {rate:DEFAULT_RENT_RATE};
-let rentJson = null, rentBusy = false;
+let rentJson = null, rentBusy = false, saleBusy = false;
 function fitInWorker(list, rate){                             // کالیبراسیون چند ثانیه (برای ۱۰ هزار ردیف ≈ ۱۰ ثانیه) طول می‌کشد؛ در thread جدا تا سرور برای کاربران قفل نشود
   return new Promise((resolve,reject)=>{
     const w = new Worker("const {parentPort,workerData:d}=require('worker_threads');try{parentPort.postMessage({ok:require(d.mod).fit(d.list,d.rate)})}catch(e){parentPort.postMessage({err:e.message})}",
@@ -181,7 +184,7 @@ function commitRent(pub, clean){
 const rentSummary = pub => pub ? {built:pub.built, rate:pub.rate, stats:pub.stats, k:pub.model.k, cv:pub.model.cv, area_bins:pub.model.area_bins, interval:pub.model.interval} : null;
 const XLSXlib = () => require("./vendor/xlsx.full.min.js");
 const sheetRows = buf => { const X = XLSXlib(), wb = X.read(buf,{type:"buffer"}); return {rows:X.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:null,raw:true}), name:wb.SheetNames[0]}; };
-const rowsToBuf = (rows, headers, name) => { const X = XLSXlib(), wb = X.utils.book_new(); X.utils.book_append_sheet(wb, X.utils.json_to_sheet(rows,{header:headers}), name||"Sheet1"); return X.write(wb,{type:"buffer",bookType:"xlsx"}); };
+const rowsToBuf = (rows, headers, name) => { const X = XLSXlib(), wb = X.utils.book_new(); X.utils.book_append_sheet(wb, X.utils.json_to_sheet(rows,{header:headers}), name||"Sheet1"); return X.write(wb,{type:"buffer",bookType:"xlsx",compression:true,bookSST:true}); };   // فشرده: بدون این، فایل ادغام‌شده حدود ۲٫۵ برابر بزرگ‌تر می‌شود
 const rentIdFor = rows => { const Core = require("./rent-core.js"), {get} = Core.makeGetter(rows); return r => Core.idOf(r,get); };
 async function rentFromRows(rows, rate){
   const Core = require("./rent-core.js");
@@ -203,6 +206,22 @@ function planRentUpload(buf, mode){
   const rep = {...m.report, mode, fileUsable:fileStats.ok, fileStats, usableBefore};
   const merged = Core.buildRent(m.rows, C).stats; rep.usableAfter = merged.ok; rep.addedUsable = merged.ok - usableBefore; rep.stats = merged;
   return {rows:m.rows, headers:m.headers, name, report:rep};
+}
+/** فروش: مثل اجاره، فایل بارگذاری‌شده را با داده‌ی فعلی ادغام می‌کند (mode=merge) یا جایگزین می‌کند (replace). بدون نوشتن چیزی؛ نتیجه برای ثبت یا پیش‌نمایش.
+ *  تکراری بودن بر پایه‌ی توکن لینک آگهی است (listings-core.js: idForRows). ردیف‌های فعلی هرگز تغییر یا حذف نمی‌شوند. */
+const saleIdFor = rows => require("./listings-core.js").idForRows(rows);
+function planSaleUpload(buf, mode){
+  const Core = require("./listings-core.js"), RC = require("./rent-core.js"), C = loadConfig();
+  const {rows:inc, name} = sheetRows(buf);
+  const miss = Core.missingColumns(inc); if(miss.length) throw Object.assign(new Error("ستون‌های لازم در فایل نیست: "+miss.join("، ")),{user:true});
+  const fileStats = Core.buildListings(inc, C).stats;
+  let cur = null; if(fs.existsSync(DATA_FILE)){ try{ cur = sheetRows(fs.readFileSync(DATA_FILE)).rows; }catch(e){ if(mode==="merge") throw Object.assign(new Error("داده‌ی فعلی خوانده نشد؛ حالت «جایگزینی» را بزنید."),{user:true}); } }
+  const usableBefore = cur ? Core.buildListings(cur, C).stats.ok : 0;
+  const m = RC.mergeRows(mode==="merge" && cur ? cur : [], inc, saleIdFor);
+  const rows = mode==="replace" ? inc : m.rows;                       // جایگزینی: فایل همان‌طور که هست ذخیره می‌شود
+  const stats = mode==="replace" ? fileStats : Core.buildListings(m.rows, C).stats;
+  const rep = {...m.report, mode, fileUsable:fileStats.ok, fileStats, usableBefore, usableAfter:stats.ok, addedUsable:stats.ok-usableBefore, stats};
+  return {rows, headers:m.headers, name, hadFile:!!cur, report:rep};
 }
 async function initRent(){
   try{
@@ -346,20 +365,31 @@ async function adminApi(req,res,url,qs){
       res.writeHead(200,{"Content-Type":"application/octet-stream","Cache-Control":"no-store"}); res.end(buf); });
   }
   if(url==="/api/admin/data" && req.method==="POST"){
+    if(saleBusy) return send(res,409,{error:"پردازش قبلی هنوز تمام نشده است. چند ثانیه بعد دوباره امتحان کنید."});
+    const mode = qs.get("mode")==="replace" ? "replace" : "merge", dry = qs.get("dry")==="1";
     let buf; try{ buf = await readBody(req,MAX_UPLOAD); }catch(e){ return send(res,413,{error:"حجم فایل بیش از ۲۵ مگابایت است."}); }
     if(buf.length<100 || buf.readUInt32LE(0)!==0x04034b50) return send(res,400,{error:"فایل xlsx معتبر نیست."});
-    let pub; try{ pub = makePublic(buf); }catch(e){ console.error("parse failed:",e.message); return send(res,400,{error:"این فایل خوانده نشد؛ xlsx سالم نیست."}); }
-    if(!pub.stats.ok) return send(res,400,{error:"هیچ ردیف قابل استفاده‌ای در این فایل نیست. جایگزین نشد."});
+    saleBusy = true;
     try{
-      fs.mkdirSync(path.dirname(DATA_FILE),{recursive:true}); fs.mkdirSync(BACKUPS,{recursive:true,mode:0o700});
-      if(fs.existsSync(DATA_FILE)){
-        fs.copyFileSync(DATA_FILE, path.join(BACKUPS,"listings-"+new Date().toISOString().replace(/[:.]/g,"-")+".xlsx"));
-        fs.readdirSync(BACKUPS).filter(f=>/^listings-.*\.xlsx$/.test(f)).sort().reverse().slice(5).forEach(f=>fs.unlinkSync(path.join(BACKUPS,f)));
-      }
-      const t=DATA_FILE+".tmp"; fs.writeFileSync(t,buf); fs.renameSync(t,DATA_FILE);
-      commitPublic(pub);
-    }catch(e){ console.error("upload failed:",e.message); return send(res,500,{error:"ذخیره‌ی فایل انجام نشد."}); }
-    return send(res,200,{ok:true,size:buf.length,usable:pub.stats.ok,rows:pub.stats.rows});
+      let plan; try{ plan = planSaleUpload(buf, mode); }catch(e){ console.error("sale parse failed:",e.message); return send(res,400,{error:e.user?e.message:"این فایل خوانده نشد؛ xlsx سالم نیست."}); }
+      const rep = plan.report;
+      if(dry) return send(res,200,{ok:true,dry:true,report:rep});
+      if(mode==="merge" && rep.added===0 && plan.hadFile)                      // چیزی جدید نیست: فایل و نسخه‌ی عمومی دست نمی‌خورد
+        return send(res,200,{ok:true,nothingNew:true,report:rep,usable:publicJson?publicJson.stats.ok:0});
+      let pub; try{ pub = publicFromRows(plan.rows); }catch(e){ console.error("sale build failed:",e.message); return send(res,400,{error:"ساخت نسخه‌ی عمومی انجام نشد."}); }
+      if(!pub.stats.ok) return send(res,400,{error:"هیچ ردیف قابل استفاده‌ای در این فایل نیست. تغییری داده نشد."});
+      try{
+        fs.mkdirSync(path.dirname(DATA_FILE),{recursive:true}); fs.mkdirSync(BACKUPS,{recursive:true,mode:0o700});
+        const out = (mode==="replace" || !plan.hadFile) ? buf : rowsToBuf(plan.rows, plan.headers, plan.name);
+        if(fs.existsSync(DATA_FILE)){
+          fs.copyFileSync(DATA_FILE, path.join(BACKUPS,"listings-"+new Date().toISOString().replace(/[:.]/g,"-")+".xlsx"));
+          fs.readdirSync(BACKUPS).filter(f=>/^listings-.*\.xlsx$/.test(f)).sort().reverse().slice(5).forEach(f=>fs.unlinkSync(path.join(BACKUPS,f)));
+        }
+        const t=DATA_FILE+".tmp"; fs.writeFileSync(t,out); fs.renameSync(t,DATA_FILE);
+        commitPublic(pub);
+        return send(res,200,{ok:true,size:out.length,usable:pub.stats.ok,rows:pub.stats.rows,report:rep});
+      }catch(e){ console.error("upload failed:",e.message); return send(res,500,{error:"ذخیره‌ی فایل انجام نشد."}); }
+    } finally { saleBusy = false; }
   }
   if(url==="/api/admin/rent-info"){
     let info = {exists:false}; try{ const st=fs.statSync(RENT_FILE); info={exists:true,size:st.size,mtime:st.mtime.toISOString()}; }catch(e){}
