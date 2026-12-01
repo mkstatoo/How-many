@@ -14,6 +14,26 @@ const POOL_AREA = [25,400];
 
 const COL = { url:"url", title:"عنوان", info:"اطلاعات", price:"قیمت", street:"نزدیک‌ترین معبر", lat:"latitude", lng:"longitude" };
 
+// ستون‌های لازم فایل فروش (بدون حساسیت به نیم‌فاصله و ی/ک عربی)
+const REQUIRED = ["اطلاعات","قیمت","latitude","longitude"];
+function missingColumns(rows){
+  const keys = rows.length ? Object.keys(rows[0]).map(k=>clean(k).toLowerCase()) : [];
+  return REQUIRED.filter(c=>!keys.includes(c.toLowerCase()));
+}
+/** توکن آگهی = آخرین بخش لینک (بدون query و # و اسلش پایانی). همان آگهی با اسلاگ یا پیشوند دیگر (//divar.ir/…) توکن یکسان دارد.
+ *  ستون «شناسه»ی خروجی اسکرپر فروش (ad_1، ad_2، …) پایدار نیست و برای تشخیص تکراری استفاده نمی‌شود. */
+function tokenOf(url){
+  if(empty(url)) return null;
+  const t = String(url).trim().split(/[?#]/)[0].replace(/\/+$/,"").split("/").pop();
+  return t || null;
+}
+/** rows → تابع «ردیف → توکن یا null». ردیف بدون لینک شناسه ندارد و همیشه جدید حساب می‌شود. */
+function idForRows(rows){
+  const keyMap = {}; if(rows.length) for(const k of Object.keys(rows[0])) keyMap[clean(k).toLowerCase()] = k;
+  const col = keyMap[COL.url];
+  return r => col===undefined ? null : tokenOf(r[col]);
+}
+
 function buildListings(rows, C){
   const stats = {rows:rows.length, ok:0, noGeo:0, noYear:0, noPrice:0, mismatch:0, outside:0, dup:0};
   const keyMap = {};
@@ -65,5 +85,5 @@ async function readRows(buf, name, XLSX){
 }
 
 
-return {buildListings, readRows, clean, digits, nums, empty};
+return {buildListings, readRows, clean, digits, nums, empty, REQUIRED, missingColumns, tokenOf, idForRows};
 });
