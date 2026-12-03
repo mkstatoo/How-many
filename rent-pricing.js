@@ -188,8 +188,17 @@ function prepare(model, list){
     vals[i] = Math.log(eqRent(l,model.rate)/l.area) - model.area_bins[binOf(l.area)].beta_log - featAdj(model, l); }
   return {ix:makeIndex(xs,ys), vals, n};
 }
-function smoothAt(model, prep, lat, lng){
-  const q = toXY(model.proj,lat,lng), k = Math.min(model.k, prep.n), {idx,d} = knn(prep.ix,q[0],q[1],k,-1);
+/** region (اختیاری): {testLL(lat,lng)→bool, lambda}. همسایه‌ی بیرون از ناحیه‌ی محصور بین معابر λ برابر دورتر حساب می‌شود (نه حذف).
+ *  skip: اندیس همسایه‌ای که کنار گذاشته شود (فقط برای اعتبارسنجی leave-one-out). */
+function smoothAt(model, prep, lat, lng, region, skip){
+  const q = toXY(model.proj,lat,lng), k = Math.min(model.k, prep.n), sk = skip===undefined ? -1 : skip;
+  let idx, d;
+  if(region && region.lambda!==1){
+    const wide = knn(prep.ix,q[0],q[1],Math.min(prep.n-(sk>=0?1:0),k*3),sk), xs = prep.ix.xs, ys = prep.ix.ys, P = model.proj, kx = 111.32*Math.cos(P.lat0*Math.PI/180);
+    const dd = Array.from(wide.d); for(let j=0;j<dd.length;j++){ const i = wide.idx[j]; if(dd[j]>0.03 && !region.testLL(P.lat0+ys[i]/110.57, P.lng0+xs[i]/kx)) dd[j] *= region.lambda; }
+    const ord = Array.from({length:dd.length},(_,j)=>j).sort((a,b)=>dd[a]-dd[b]).slice(0,k);
+    idx = Int32Array.from(ord.map(j=>wide.idx[j])); d = Float64Array.from(ord.map(j=>dd[j]));
+  } else { const r = knn(prep.ix,q[0],q[1],k,sk); idx = r.idx; d = r.d; }
   if(idx.length<minNeighbours(model.k)) return {value:NaN, dmax:NaN, k:idx.length};
   const {w,dmax} = weights(d); let sw=0, sv=0; for(let j=0;j<idx.length;j++){ sw+=w[j]; sv+=w[j]*prep.vals[idx[j]]; }
   return {value:sv/sw, dmax:d[d.length-1], k:idx.length};

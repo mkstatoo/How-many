@@ -24,9 +24,31 @@ FA=str.maketrans('۰۱۲۳۴۵۶۷۸۹٫٬','0123456789.,')
 num=lambda s: str(s).translate(FA)
 
 # ------------------------------------------------------------------ 1) load + clean
+# --- ستون‌ها بر اساس «نام» خوانده می‌شوند (اسکرپر جدید ستون‌های بیشتری دارد؛ خواندن بر اساس جایگاه می‌شکست) ---
+CORE_COLS={'id':['شناسه'],'url':['url'],'title':['عنوان'],'loc':['موقعیت'],'info':['اطلاعات'],'locstr':['kt-info-row__title'],'price':['قیمت'],
+           'col8':['طبقه'],'feat':['ویژگیها'],'extra':['جزییاتاضافی','جزئیاتاضافی'],'text':['متناصلی'],'road':['نزدیکترینمعبر'],'ocr':['معابراطراف'],'lat':['latitude'],'lng':['longitude']}
+def _hn(x): return re.sub(r'[\s\u200c\u200f\u200e()]','',str(x)).replace('ي','ی').replace('ك','ک').lower()
+_EXTRA=[]   # ستون‌های اضافه‌ی فایل (غیر از ۱۵ ستون اصلی)؛ فقط برای غربال
+def map_columns(raw):
+    global _EXTRA
+    """ستون‌های اصلی را به نام داخلی تبدیل می‌کند؛ ستون‌های اضافه با نام اصلی می‌مانند. اگر نام‌ها نخورد و فایل همان ۱۵ ستون قدیمی را دارد، جایگاهی می‌خواند."""
+    found={}; used=set()
+    for key,alts in CORE_COLS.items():
+        for c in raw.columns:
+            if c in used: continue
+            h=_hn(c)
+            if any(h==a or (len(a)>6 and a in h) for a in alts): found[key]=c; used.add(c); break
+    if len(found)<len(CORE_COLS):
+        if len(raw.columns)==15:
+            raw=raw.copy(); raw.columns=list(CORE_COLS.keys()); _EXTRA=[]; return raw
+        miss=[k for k in CORE_COLS if k not in found]; raise SystemExit('ستون‌های لازم در فایل نیست: '+', '.join(miss)+'\nستون‌های فایل: '+', '.join(map(str,raw.columns)))
+    _EXTRA=[c for c in raw.columns if c not in used]
+    out=raw.rename(columns={v:k for k,v in found.items()})
+    return out
+
 def load_clean(path, current_year):
     log=[]
-    raw=pd.read_excel(path); raw.columns=['id','url','title','loc','info','locstr','price','col8','feat','extra','text','road','ocr','lat','lng']
+    raw=map_columns(pd.read_excel(path))
     log.append(('rows in file',len(raw)))
     df=raw.copy(); df['tok']=df.url.str.extract(r'/v/.*/([^/]+)$')[0]
     df=df.drop_duplicates('tok'); log.append(('unique listings (by URL token)',len(df)))
@@ -104,6 +126,27 @@ def metrics(yt,yp):
                 R2_log=float(1-((yt[ok]-yp[ok])**2).sum()/((yt[ok]-yt[ok].mean())**2).sum()))
 
 # ------------------------------------------------------------------ 4) main
+TITLE_KW={'سند تک‌برگ':r'تک\s*برگ','شش‌دانگ':r'شش\s*دانگ','سند ملکی/رسمی':r'سند\s*(ملکی|دار|رسمی|اصلی|معتبر)|سنددار','قولنامه‌ای':r'قول\s*نامه|مبایعه|بیع\s*نامه','وکالتی':r'وکالت','بنچاق/عادی':r'بنچاق|سند\s*عادی','وقفی':r'وقف|اوقاف',
+          'بازسازی':r'بازسازی|رنوو','فرصت/ارزان':r'فرصت|ارزان|زیر\s*قیمت','نوساز':r'نو\s*ساز'}
+def screen_extra(d, X, y, xy, K, beta, out):
+    """اثر هر ستون اضافه‌ی فایل (مثلاً «سند») و واژه‌های عنوان روی باقی‌مانده‌ی مدل فعلی. فقط گزارش است."""
+    tree=cKDTree(xy); s_,_=smooth(tree,y-X.values@beta,xy,K,np.arange(len(d))); r=y-s_-X.values@beta; ok=~np.isnan(r)
+    core=set(CORE_COLS)|set(X.columns)|{'tok','price_total','price_m2_divar','area','year','rooms','has_elev_field','elevator','parking','storage','price_m2','tnorm','age'}
+    rows=[]
+    def add(name,mask):
+        m=np.asarray(mask,bool)&ok; n=int(m.sum()); rest=~np.asarray(mask,bool)&ok
+        if n<30 or rest.sum()<30: return
+        diff=r[m].mean()-r[rest].mean(); se=np.sqrt(r[m].var(ddof=1)/n+r[rest].var(ddof=1)/rest.sum()); rows.append((name,n,round((np.exp(diff)-1)*100,1),round(diff/se,1)))
+    extra=[c for c in _EXTRA if c in d.columns and d[c].notna().mean()>=0.05 and 2<=d[c].nunique()<=40]
+    for c in extra:
+        for v,cnt in d[c].astype(str).value_counts().items():
+            if cnt>=30: add(f'[{c}] = {v}', (d[c].astype(str)==v).values)
+    T=d.tnorm if 'tnorm' in d.columns else d.title.fillna('')
+    for name,pat in TITLE_KW.items(): add('عنوان: '+name, T.str.contains(pat,regex=True).values)
+    if not rows: print('غربال ستون‌های اضافه: ستون یا واژه‌ی قابل‌سنجشی (حداقل ۳۰ مورد) پیدا نشد.'); return
+    rep=pd.DataFrame(rows,columns=['ویژگی','n','اثر٪ روی قیمت هر متر','t']).sort_values('t',key=lambda x:-x.abs())
+    print('\n== غربال ستون‌های اضافه و واژه‌های عنوان (اثر روی باقی‌مانده‌ی مدل فعلی؛ |t|>=2 معنادار) =='); print(rep.to_string(index=False)); rep.to_csv(f'{out}/extra_feature_screen.csv',index=False)
+
 def main():
     ap=argparse.ArgumentParser(); ap.add_argument('xlsx'); ap.add_argument('out'); ap.add_argument('--current-year',type=int,default=1405)
     ap.add_argument('--k',type=int,default=40); ap.add_argument('--boot',type=int,default=120); a=ap.parse_args()
@@ -112,6 +155,8 @@ def main():
     for l in log: print(f'{l[1]:>7}  {l[0]}')
     xy=to_xy(d.lat.values,d.lng.values); y=np.log(d.price_m2.values); X=design(d); Xv=X.values; K=a.k; cols=list(X.columns)
     beta,its=backfit(X,y,xy,K); print('backfit iterations',its)
+    try: screen_extra(d,X,y,xy,K,beta,a.out)
+    except Exception as e: print('غربال ستون‌های اضافه انجام نشد:',e)
     # cluster bootstrap on 1 km cells
     cell=np.floor(xy[:,0]).astype(int)*1000+np.floor(xy[:,1]).astype(int); cells=np.unique(cell); grp={g:np.flatnonzero(cell==g) for g in cells}; rng=np.random.default_rng(7); bs=[]
     for _ in range(a.boot):

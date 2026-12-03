@@ -188,6 +188,19 @@ body{overflow:hidden}
 .go[disabled]{opacity:.6;cursor:progress}
 .fine{font-size:12px;line-height:1.8;color:var(--ink-3);margin-top:12px}
 .me{flex:none;width:38px;height:38px;border-radius:50%;display:grid;place-items:center;font-weight:800;font-size:15px;color:#04241f;background:linear-gradient(160deg,#8ff0e0,var(--teal));box-shadow:inset 0 1px 0 rgba(255,255,255,.6)}
+
+/* جست‌وجوی آدرس */
+.search{pointer-events:auto;padding:5px 10px;display:flex;align-items:center;gap:8px}
+.search .mag{flex:none;width:18px;height:18px;color:var(--ink-3)}
+.search input{flex:1;min-width:0;height:34px;border:0;outline:0;background:transparent;color:var(--ink);font:inherit;font-size:14px}
+.search input::placeholder{color:var(--ink-3)}
+.search input::-webkit-search-cancel-button{display:none}
+.sclr{flex:none;border:0;background:rgba(255,255,255,.14);color:var(--ink-2);width:24px;height:24px;border-radius:50%;font-size:15px;line-height:1;cursor:pointer;padding:0}
+.sres{position:absolute;inset:calc(100% + 6px) 0 auto 0;z-index:5;max-height:min(50vh,400px);overflow:auto;border-radius:var(--r);background:var(--glass);border:1px solid var(--glass-line);backdrop-filter:blur(22px) saturate(160%);-webkit-backdrop-filter:blur(22px) saturate(160%);box-shadow:0 14px 34px rgba(0,0,0,.4);padding:4px}
+.sres button{display:flex;flex-direction:column;align-items:flex-start;gap:1px;width:100%;text-align:start;border:0;background:none;color:var(--ink);font:inherit;font-size:14px;padding:9px 10px;border-radius:12px;cursor:pointer}
+.sres button small{font-size:11.5px;color:var(--ink-3)}
+.sres button[aria-selected=true]{background:rgba(230,184,92,.18)}
+.sres .none{padding:12px;font-size:13px;color:var(--ink-2);line-height:1.8}
 </style>
 </head>
 <body>
@@ -200,6 +213,12 @@ body{overflow:hidden}
     <div class="seg" role="group" aria-label="نوع قیمت"><button type="button" id="modeSale" aria-pressed="true">فروش</button><button type="button" id="modeRent" aria-pressed="false">اجاره</button></div>
   </div>
   <div class="chips glass" id="chips" role="group" aria-label="سال ساخت"></div>
+  <div class="search glass" id="searchBox" role="search">
+    <svg class="mag" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <input id="sq" type="search" placeholder="جست‌وجوی آدرس: محله، خیابان یا تقاطع" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" aria-label="جست‌وجوی آدرس" aria-expanded="false" aria-controls="sres">
+    <button type="button" class="sclr hidden" id="sclr" aria-label="پاک کردن جست‌وجو">×</button>
+    <div class="sres hidden" id="sres" role="listbox"></div>
+  </div>
 </div>
 
 <button class="fab" id="locate" type="button" aria-label="موقعیت من"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="8"/></svg></button>
@@ -234,7 +253,7 @@ body{overflow:hidden}
         </div>
       </div>
       <div class="rent-only" id="rentBox">
-        <div class="price"><b id="rAvg">—</b><span id="rAvgLbl">هزار تومان اجاره‌ی معادل ماهانه برای هر متر مربع</span></div>
+        <div class="price"><b id="rAvg">—</b><span id="rAvgLbl">میلیون تومان اجاره‌ی ماهانه‌ی یک آپارتمان ۱۰۰ متری، بدون ودیعه</span></div>
         <div class="est-grid" style="grid-template-columns:1fr 1fr">
           <label class="ef"><span>متراژ (متر)</span><input id="rArea" inputmode="numeric" dir="ltr" autocomplete="off" placeholder="۱۰۰"></label>
           <label class="ef"><span>ودیعه (میلیون تومان)</span><input id="rDep" inputmode="numeric" dir="ltr" autocomplete="off" placeholder="مثلاً ۱۰۰۰"></label>
@@ -276,6 +295,8 @@ body{overflow:hidden}
 <script src="listings-core.js"></script>
 <script src="pricing.js"></script>
 <script src="rent-pricing.js"></script>
+<script src="zones.js"></script>
+<script src="geosearch.js"></script>
 <script src="config.js"></script>
 <script>
 (function(){
@@ -350,12 +371,17 @@ const yearsTxt = () => !years.size ? "همه سال‌ها" : "سال ساخت "
 
 function analyse(lat,lng){
   const cand = listings.filter(matchYear).map(l=>({l,d:dist(lat,lng,l.lat,l.lng)})).sort((a,b)=>a.d-b.d);
-  let radius = C.radiiMeters[C.radiiMeters.length-1], sel = [];
-  for(const r of C.radiiMeters){ sel = cand.filter(x=>x.d<=r); radius=r; if(sel.length>=C.minListings) break; }
+  const Rg = regionFor(lat,lng);                     // ناحیه‌ی محصور بین معابر (اگر داده‌ی معابر آماده باشد)
+  let radius = C.radiiMeters[C.radiiMeters.length-1], sel = [], zoned = false;
+  if(Rg){
+    for(const r of C.radiiMeters){ sel = cand.filter(x=>x.d<=r && Rg.has(x.l.lat,x.l.lng)); radius=r; if(sel.length>=C.minListings) break; }
+    zoned = sel.length>=C.minListings; if(!zoned) sel = [];       // نمونه‌ی کافی در ناحیه نبود: دایره‌ی معمولی (پایین)
+  }
+  if(!zoned) for(const r of C.radiiMeters){ sel = cand.filter(x=>x.d<=r); radius=r; if(sel.length>=C.minListings) break; }
   const vals = sel.map(x=>x.l.per).sort((a,b)=>a-b);
   const mean = vals.length ? vals.reduce((s,v)=>s+v,0)/vals.length : null;
   const mid = vals.length ? (vals.length%2 ? vals[(vals.length-1)/2] : (vals[vals.length/2-1]+vals[vals.length/2])/2) : null;
-  return {cand, sel, radius, mean, median:mid, min:vals[0], max:vals[vals.length-1]};
+  return {cand, sel, radius, mean, median:mid, min:vals[0], max:vals[vals.length-1], zoned, region:Rg, zoneFallback:!!Rg && !zoned};
 }
 
 /* ---------- render ---------- */
@@ -381,7 +407,7 @@ function renderResult(){
   $("streetName").textContent = streetName || (useMapir ? "نام معبر در دسترس نیست" : "نام معبر با کلید map.ir نمایش داده می‌شود");
 
   selLayer.clearLayers();
-  L.circle([point.lat,point.lng],{radius:a.radius,color:"#e6b85c",weight:1.5,dashArray:"5 6",fillColor:"#e6b85c",fillOpacity:.06,interactive:false}).addTo(selLayer);
+  if(!(a.zoned && drawZone(a.region, a.radius))) L.circle([point.lat,point.lng],{radius:a.radius,color:"#e6b85c",weight:1.5,dashArray:"5 6",fillColor:"#e6b85c",fillOpacity:.06,interactive:false}).addTo(selLayer);
   L.circleMarker([point.lat,point.lng],{radius:8,color:"#0a1a21",weight:3,fillColor:"#e6b85c",fillOpacity:1,interactive:false}).addTo(selLayer);
 
   const notes=[], facts=$("facts"), range=$("range"), list=$("list");
@@ -402,6 +428,8 @@ function renderResult(){
     .map(x=>'<div class="fact"><b>'+x[0]+'</b><span>'+x[1]+'</span></div>').join("");
 
   if(a.sel.length<C.minListings) notes.push('<div class="note">فقط '+fa(a.sel.length)+' نمونه در دسترس است؛ این عدد دقت کمی دارد.</div>');
+  if(a.zoned) notes.push('<div class="note">نمونه‌ها فقط از همان محدوده‌ی بین معابر اطراف نقطه گرفته شده‌اند (محدوده‌ی طلایی روی نقشه)'+(a.region.onRoad?'؛ نقطه روی خود معبر است و دو سوی آن در نظر گرفته شد':'')+'.</div>');
+  else if(a.zoneFallback) notes.push('<div class="note">در محدوده‌ی بین معابر اطراف نمونه‌ی کافی نبود؛ دایره‌ی معمولی به‌کار رفت و ممکن است محله‌های همسایه را هم شامل شود.</div>');
   if(streetName){
     const key = clean(streetName), same = a.sel.filter(x=>x.l.street && (clean(x.l.street).includes(key)||key.includes(clean(x.l.street))));
     if(same.length) notes.push('<div class="note">میانگین نمونه‌های ثبت‌شده برای «'+esc(key)+'»: '+mil(same.reduce((s,x)=>s+x.l.per,0)/same.length)+' میلیون تومان ('+fa(same.length)+' نمونه)</div>');
@@ -448,7 +476,8 @@ function renderEst(){
   const input = {lat:point.lat, lng:point.lng, area, age:Math.max(0, pm.calibration.current_persian_year-year), rooms:Number($("eRooms").value),
     elevator:$("eElev").getAttribute("aria-pressed")==="true"?1:0, parking:$("ePark").getAttribute("aria-pressed")==="true"?1:0, corner:$("eCorner").getAttribute("aria-pressed")==="true"?1:0};
   const key = point.lat+","+point.lng;
-  if(!baseCache || baseCache.key!==key || baseCache.p!==prepared) baseCache = {key, p:prepared, s:window.PropertyPricing.smoothAt(pm, prepared, point.lat, point.lng)};   // همسایه‌ها به فرم وابسته نیستند
+  const Rg = regionFor(point.lat, point.lng), zk = key+(Rg?"|z":"");
+  if(!baseCache || baseCache.key!==zk || baseCache.p!==prepared) baseCache = {key:zk, p:prepared, s:window.PropertyPricing.smoothAt(pm, prepared, point.lat, point.lng, Rg ? {test:Rg.hasXY, lambda:zoneLambda()} : undefined)};   // همسایه‌ها به فرم وابسته نیستند؛ همسایه‌ی آن‌سوی معبر دورتر حساب می‌شود
   const r = window.PropertyPricing.estimate(pm, pool, input, {prepared, smoothed:baseCache.s});
   if(r.error){ out.innerHTML = '<div class="note bad">در اطراف این نقطه آپارتمان کافی برای تخمین نیست.</div>'; return; }
   const bil = v => fa(v/1e9, 2), bd = r.breakdown.map(b=>'<i class="'+(b.pct<0?"neg":"pos")+'">'+estLabel(b.key)+' '+(b.pct>0?"+":"−")+fa(Math.abs(b.pct),1)+'٪</i>').join("");
@@ -553,8 +582,8 @@ function setMode(m){
   priceMode = m; rentBase = null;
   $("modeSale").setAttribute("aria-pressed", String(m==="sale")); $("modeRent").setAttribute("aria-pressed", String(m==="rent"));
   $("sheet").dataset.mode = m; $("chips").classList.toggle("hidden", m==="rent");
-  $("ttl").textContent = m==="rent" ? "اجاره‌ی هر متر مربع" : "قیمت هر متر مربع";
-  $("hintTxt").textContent = m==="rent" ? "اجاره‌ی ماهانه‌ی معادل هر متر مربع در اطراف آن نقطه نشان داده می‌شود. متراژ و ودیعه را وارد کنید تا اجاره‌ی کل را ببینید." : "میانگین قیمت هر متر مربع نمونه‌های اطراف آن نقطه، برای سال ساخت انتخاب‌شده نشان داده می‌شود.";
+  $("ttl").textContent = m==="rent" ? "اجاره‌ی ماهانه" : "قیمت هر متر مربع";
+  $("hintTxt").textContent = m==="rent" ? "اجاره‌ی ماهانه‌ی یک آپارتمان ۱۰۰ متری در اطراف آن نقطه (بدون ودیعه) نشان داده می‌شود. متراژ و ودیعه ملک خودتان را وارد کنید تا برآورد دقیق‌تر ببینید." : "میانگین قیمت هر متر مربع نمونه‌های اطراف آن نقطه، برای سال ساخت انتخاب‌شده نشان داده می‌شود.";
   selLayer.clearLayers(); renderResult(); requestAnimationFrame(setSheetH);
 }
 $("modeSale").onclick = () => { if(priceMode!=="sale") setMode("sale"); };
@@ -575,16 +604,19 @@ function renderRentResult(){
   if(areaIn!=null && !(areaIn>=vr[0] && areaIn<=vr[1])){ out.innerHTML = '<div class="note bad">متراژ باید بین '+fa(vr[0])+' تا '+fa(vr[1])+' متر باشد (مدل فقط آپارتمان را پوشش می‌دهد).</div>'; $("rAvg").textContent="—"; return; }
   if(depIn!=null && !(depIn>=0)){ out.innerHTML = '<div class="note bad">ودیعه معتبر نیست.</div>'; return; }
   const key = point.lat+","+point.lng;
-  if(!rentBase || rentBase.key!==key || rentBase.rd!==rd) rentBase = {key, rd, s:RP.smoothAt(rd.model, rd.prep, point.lat, point.lng)};
+  const Rg = regionFor(point.lat, point.lng), zk = key+(Rg?"|z":"");
+  if(!rentBase || rentBase.key!==zk || rentBase.rd!==rd) rentBase = {key:zk, rd, s:RP.smoothAt(rd.model, rd.prep, point.lat, point.lng, Rg ? {testLL:Rg.has, lambda:zoneLambda()} : undefined)};
   const area = areaIn || 100, r = RP.estimate(rd.model, rd.prep, {lat:point.lat, lng:point.lng, area, deposit: depIn!=null ? depIn*1e6 : undefined, year:rentNum("rYear")||undefined, elevator:$("rElev").value===""?undefined:$("rElev").value==="1", parking:$("rPark").value===""?undefined:$("rPark").value==="1"}, rentBase.s);
   selLayer.clearLayers();
   if(r.error){ $("rAvg").textContent="—"; out.innerHTML = '<div class="note bad">در اطراف این نقطه آگهی اجاره‌ی کافی برای برآورد نیست.</div>'; return; }
-  L.circle([point.lat,point.lng],{radius:r.dmaxKm*1000,color:"#e6b85c",weight:1.5,dashArray:"5 6",fillColor:"#e6b85c",fillOpacity:.06,interactive:false}).addTo(selLayer);
+  const zr = Math.min(C.radiiMeters[C.radiiMeters.length-1], Math.max(300, r.dmaxKm*1000));
+  if(!(Rg && drawZone(Rg, zr))) L.circle([point.lat,point.lng],{radius:r.dmaxKm*1000,color:"#e6b85c",weight:1.5,dashArray:"5 6",fillColor:"#e6b85c",fillOpacity:.06,interactive:false}).addTo(selLayer);
   L.circleMarker([point.lat,point.lng],{radius:8,color:"#0a1a21",weight:3,fillColor:"#e6b85c",fillOpacity:1,interactive:false}).addTo(selLayer);
-  $("rAvg").textContent = fa(r.perM2/1e3,0);
-  $("rAvgLbl").textContent = "هزار تومان اجاره‌ی معادل ماهانه برای هر متر مربع" + (areaIn ? "" : " (ملک ۱۰۰ متری)");
   const tr = v => fa(Math.round(v*10)/10, Math.round(v*10)%10 ? 1 : 0), mm = v => tr(v/1e6), bil = v => fa(v/1e9,2), pr = Math.round(r.rate*1000)/10;
-  let h = '<div class="rent-line">اجاره‌ی معادل ماهانه (بدون ودیعه) برای '+fa(area)+' متر: <b>'+mm(r.total)+'</b> میلیون تومان <small>(بازه محتمل ۸۰٪: '+mm(r.low)+' تا '+mm(r.high)+')</small></div>';
+  // عدد اصلی: اجاره‌ی ماهانه‌ی یک آپارتمان (پیش‌فرض ۱۰۰ متر) به میلیون تومان، نه قیمت هر متر
+  $("rAvg").textContent = mm(r.total);
+  $("rAvgLbl").textContent = "میلیون تومان اجاره‌ی ماهانه‌ی یک آپارتمان "+fa(area)+" متری، بدون ودیعه" + (areaIn ? "" : " (متراژ را وارد کنید)");
+  let h = '<div class="rent-line">بازه‌ی محتمل ۸۰٪: <b>'+mm(r.low)+'</b> تا <b>'+mm(r.high)+'</b> میلیون تومان در ماه <small>(هر متر مربع حدود '+fa(r.perM2/1e3,0)+' هزار تومان)</small></div>';
   h += '<div class="rent-line">رهن کامل معادل: <b>'+bil(r.fullDeposit)+'</b> میلیارد تومان <small>('+bil(r.fullDepositLow)+' تا '+bil(r.fullDepositHigh)+')</small></div>';
   if(r.deposit!==undefined){
     h += r.depositCoversAll ? '<div class="rent-line">ودیعه‌ی '+fa(depIn)+' میلیون تومان از رهن کامل معادل بیشتر است؛ اجاره‌ی ماهانه لازم نیست.</div>'
@@ -604,6 +636,71 @@ async function pick(lat,lng){
   if(point && point.lat===lat && point.lng===lng) renderResult();
 }
 map.on("click",e=>pick(e.latlng.lat,e.latlng.lng));
+
+/* ---------- محدوده‌ی محصور بین معابر + جست‌وجوی آدرس (zones.js، geosearch.js، roads-mashhad.json، places-mashhad.json) ---------- */
+let zoneEngine = null, geoSearch = null, zoneKey = "", zoneReg = null;
+async function loadGeo(){
+  try{
+    const get = u => u ? fetch(u).then(r=>r.ok?r.json():null).catch(()=>null) : Promise.resolve(null);
+    const [roads, places] = await Promise.all([get(C.zoneUrl), get(C.placesUrl)]);
+    if(!roads || !window.Zones) return;
+    zoneEngine = Zones.create(roads,{bridges:true, maxClass:C.zoneMaxClass===undefined?3:C.zoneMaxClass});
+    if(window.GeoSearch) geoSearch = GeoSearch.create({zones:zoneEngine, roads, places});
+    zoneKey = ""; baseCache = null; rentBase = null;
+    if(point) renderResult();
+    if($("sq").value.trim().length>=2) sRun();
+  }catch(e){ console.warn("geo:", e); }
+}
+const zoneLambda = () => C.zoneLambda===undefined ? 2 : C.zoneLambda;
+function regionFor(lat,lng){
+  if(!zoneEngine || zoneLambda()===1) return null;
+  const key = lat+","+lng; if(zoneKey===key) return zoneReg;
+  try{ zoneReg = zoneEngine.region(lat,lng,{radiusM:C.radiiMeters[C.radiiMeters.length-1], cellM:C.zoneCellM||12}); }catch(e){ console.warn("region:", e); zoneReg = null; }
+  zoneKey = key; return zoneReg;
+}
+function drawZone(R, radiusM){
+  const cv = document.createElement("canvas"); if(!R.paint(cv,null,null,radiusM)) return false;
+  const ov = L.imageOverlay(cv.toDataURL(), R.bounds, {interactive:false, opacity:1}).addTo(selLayer);
+  const el = ov.getElement && ov.getElement(); if(el) el.style.imageRendering = "pixelated";
+  return true;
+}
+const sq = $("sq"), sres = $("sres"), sclr = $("sclr"); let sItems = [], sSel = -1, sTimer = 0;
+function sClose(){ sres.classList.add("hidden"); sq.setAttribute("aria-expanded","false"); sSel = -1; }
+function sMark(){ [...sres.querySelectorAll("button")].forEach((b,i)=>b.setAttribute("aria-selected", i===sSel)); const cur = sres.querySelector('[aria-selected="true"]'); if(cur) cur.scrollIntoView({block:"nearest"}); }
+function sShow(){ sres.classList.remove("hidden"); sq.setAttribute("aria-expanded","true"); }
+function sRun(){
+  const q = sq.value.trim(); sclr.classList.toggle("hidden", !q);
+  if(q.length<2){ sClose(); return; }
+  sres.replaceChildren();
+  if(!geoSearch){ const d=document.createElement("div"); d.className="none"; d.textContent="جست‌وجو در حال آماده‌سازی است…"; sres.append(d); sShow(); return; }
+  sItems = geoSearch.search(q, 8);
+  if(!sItems.length){ const d=document.createElement("div"); d.className="none"; d.textContent="موردی پیدا نشد. نام محله یا خیابان اصلی را امتحان کنید، یا دو معبر را با «و» بنویسید (مثلاً «وکیل‌آباد و دانشجو») تا تقاطعشان پیدا شود، یا روی نقشه بزنید."; sres.append(d); sShow(); return; }
+  sItems.forEach((it,i)=>{
+    const b=document.createElement("button"); b.type="button"; b.setAttribute("role","option"); b.setAttribute("aria-selected","false");
+    const t=document.createElement("span"); t.textContent = it.label; const m=document.createElement("small"); m.textContent = it.sub||"";
+    b.append(t,m); b.onclick=()=>sChoose(it); sres.append(b);
+  });
+  sSel = -1; sShow();
+}
+function sChoose(it){
+  sq.value = it.label; sclr.classList.remove("hidden"); sClose(); sq.blur();
+  const z = it.bounds ? Math.min(it.z||16, Math.max(13, map.getBoundsZoom(it.bounds))) : (it.z||17);
+  map.setView([it.lat,it.lng], z, {animate:false}); map.panBy([0, Math.round(window.innerHeight*0.16)], {animate:false});   // نقطه بالاتر از برگه‌ی نتیجه دیده شود
+  pick(it.lat, it.lng);
+}
+sq.addEventListener("input", ()=>{ clearTimeout(sTimer); sTimer = setTimeout(sRun, 120); });
+sq.addEventListener("focus", ()=>{ if(sq.value.trim().length>=2) sRun(); });
+sq.addEventListener("keydown", e=>{
+  const n = sres.querySelectorAll("button").length;
+  if(e.key==="ArrowDown" && n){ e.preventDefault(); sSel = (sSel+1)%n; sMark(); }
+  else if(e.key==="ArrowUp" && n){ e.preventDefault(); sSel = (sSel-1+n)%n; sMark(); }
+  else if(e.key==="Enter"){ e.preventDefault(); clearTimeout(sTimer); if(!sres.querySelector("button")) sRun(); const it = sItems[Math.max(0,sSel)]; if(it) sChoose(it); }
+  else if(e.key==="Escape"){ sClose(); }
+});
+sclr.onclick = ()=>{ sq.value=""; sclr.classList.add("hidden"); sClose(); sq.focus(); };
+document.addEventListener("pointerdown", e=>{ if(!$("searchBox").contains(e.target)) sClose(); });
+loadGeo();
+
 $("toggle").onclick=()=>{ const s=$("sheet"); s.classList.toggle("open"); $("toggle").setAttribute("aria-expanded",s.classList.contains("open")); renderResult(); };
 if(!window.isSecureContext) $("locate").classList.add("hidden");   // موقعیت‌یابی بدون HTTPS کار نمی‌کند
 $("locate").onclick=()=>{
@@ -729,7 +826,7 @@ window.addEventListener("appinstalled",()=>$("install").classList.add("hidden"))
 })();
 if("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register("sw.js").catch(()=>{});
 
-window.__app = {setMode, loadRent, analyse, setYear:(y,t)=>{years.clear(); if(y!=null) (Array.isArray(y)?y:[y]).forEach(v=>years.add(v)); tol=!!t; refresh();}, pick};
+window.__app = {setMode, loadRent, analyse, setYear:(y,t)=>{years.clear(); if(y!=null) (Array.isArray(y)?y:[y]).forEach(v=>years.add(v)); tol=!!t; refresh();}, pick, regionFor, zoneReady:()=>!!zoneEngine, search:q=>geoSearch?geoSearch.search(q,8):null};
 })();
 </script>
 </body>

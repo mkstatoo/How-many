@@ -67,9 +67,12 @@
 
   // tricube-weighted mean of the k nearest pool values (identical to the Python reference).
   // Uses quickselect (O(n)) instead of sorting the whole pool; only the k winners are sorted.
-  function smooth(m, prep, q, skipIndex) {
+  // region (اختیاری): {test(xMeter,yMeter)→bool, lambda}. نمونه‌ی بیرون از ناحیه‌ی محصور بین معابر، λ برابر دورتر حساب می‌شود
+  // (نه حذف کامل: در جاهای کم‌نمونه همچنان می‌تواند کمک کند؛ ولی همسایه‌ی هم‌ناحیه همیشه ارجح است).
+  function smooth(m, prep, q, skipIndex, region) {
     const k = m.smoother.k, xs = prep.xs, ys = prep.ys, vals = prep.vals, n = vals.length, d = new Float64Array(n);
     for (let i = 0; i < n; i++) { const dx = xs[i] - q[0], dy = ys[i] - q[1]; d[i] = Math.sqrt(dx * dx + dy * dy); }
+    if (region && region.lambda !== 1) for (let i = 0; i < n; i++) if (d[i] > 0.03 && !region.test(xs[i] * 1000, ys[i] * 1000)) d[i] *= region.lambda;
     if (skipIndex >= 0 && skipIndex < n) d[skipIndex] = Infinity;
     const cnt = skipIndex >= 0 && skipIndex < n ? n - 1 : n, kk = Math.min(k, cnt);
     if (kk < Math.max(5, Math.floor(k / 3))) return { value: NaN, dmax: NaN };
@@ -111,7 +114,7 @@
     const warnings = [];
     const prep = opts.prepared || prepare(model, listings);
     const q = toXY(model, input.lat, input.lng);
-    const s = opts.smoothed || smooth(model, prep, q, opts.skipIndex === undefined ? -1 : opts.skipIndex);
+    const s = opts.smoothed || smooth(model, prep, q, opts.skipIndex === undefined ? -1 : opts.skipIndex, opts.region);
     if (!isFinite(s.value)) return { error: 'NOT_ENOUGH_LISTINGS', warnings: ['not enough nearby listings'] };
     const lr = model.valid_input_range.area_m2;
     if (input.area < lr[0] || input.area > lr[1]) warnings.push(`area outside calibrated range ${lr[0]}-${lr[1]} m2`);
@@ -152,7 +155,7 @@
              totalPrice: input.area > 0 ? price * input.area : undefined, adjustment: Math.exp(adj.total + model.mode_B_log_offset), _logPred: logPred };
   }
 
-  function smoothAt(model, prep, lat, lng) { return smooth(model, prep, toXY(model, lat, lng), -1); }
+  function smoothAt(model, prep, lat, lng, region) { return smooth(model, prep, toXY(model, lat, lng), -1, region); }
 
   return { smoothAt, estimate, estimateFromRawAverage, prepare, normalisedLog, logAdjustment, toXY };
 });
